@@ -1,0 +1,136 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>Live GPS Navigation Map</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+
+  <!-- Leaflet CSS & JS -->
+  <link rel="stylesheet" href="https://unpkg.com/leaflet/dist/leaflet.css" />
+  <script src="https://unpkg.com/leaflet/dist/leaflet.js"></script>
+
+  <style>
+    body { margin:0; padding:0; }
+    #map { width:100%; height:100vh; }
+    #controls {
+      position:absolute;
+      top:10px;
+      left:10px;
+      z-index:1000;
+      background:rgba(255,255,255,0.95);
+      padding:10px;
+      border-radius:8px;
+      box-shadow:0 0 8px rgba(0,0,0,0.3);
+    }
+    input { margin:2px 0; width:200px; }
+    button {
+      margin-top:4px;
+      width:100%;
+      padding:6px;
+      font-weight:bold;
+      cursor:pointer;
+      background:linear-gradient(45deg,#2196f3,#64b5f6);
+      color:white;
+      border:none;
+      border-radius:5px;
+      transition:0.3s;
+    }
+    button:hover { background:linear-gradient(45deg,#1565c0,#42a5f5); }
+  </style>
+</head>
+<body>
+
+<div id="controls">
+  <input id="end" placeholder="Destination (3+ letters)" /><br/>
+  <button id="goBtn">Start Live Navigation</button>
+</div>
+
+<div id="map"></div>
+
+<script>
+const map = L.map('map').setView([17.4948,78.3875],12);
+L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom:19 }).addTo(map);
+
+let routeLayer = null;
+let userMarker = null;
+let hazardMarkers = [];
+
+// Load hazards from LocalStorage
+function loadHazards(){
+  const hazards = JSON.parse(localStorage.getItem('hazards')||'[]');
+  hazards.forEach(h=>{
+    const m = L.marker([h.lat,h.lng],{icon:L.icon({iconUrl:'https://cdn-icons-png.flaticon.com/512/565/565547.png',iconSize:[28,28]})})
+      .addTo(map)
+      .bindPopup(h.title);
+    hazardMarkers.push({marker:m, lat:h.lat, lng:h.lng});
+  });
+}
+loadHazards();
+
+// Add hazard on map click
+map.on('click',function(e){
+  const title = prompt('Enter alert title (e.g., Speed Camera):');
+  if(!title) return;
+  const h = {lat:e.latlng.lat,lng:e.latlng.lng,title};
+  const hazards = JSON.parse(localStorage.getItem('hazards')||'[]');
+  hazards.push(h);
+  localStorage.setItem('hazards',JSON.stringify(h));
+  const m = L.marker([h.lat,h.lng],{icon:L.icon({iconUrl:'https://cdn-icons-png.flaticon.com/512/565/565547.png',iconSize:[28,28]})})
+    .addTo(map).bindPopup(title);
+  hazardMarkers.push({marker:m,lat:h.lat,lng:h.lng});
+});
+
+// Search location using Nominatim
+async function getCoords(query){
+  const res = await fetch(`https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(query)}`);
+  const data = await res.json();
+  if(data && data.length>0) return [parseFloat(data[0].lat),parseFloat(data[0].lon)];
+  return null;
+}
+
+// Live GPS tracking + route to destination
+document.getElementById('goBtn').addEventListener('click',async ()=>{
+  const endQuery = document.getElementById('end').value;
+  if(endQuery.length<3){ alert("Enter a valid destination"); return; }
+  const endCoords = await getCoords(endQuery);
+  if(!endCoords){ alert("Destination not found"); return; }
+
+  // Remove previous route
+  if(routeLayer) map.removeLayer(routeLayer);
+  if(userMarker) map.removeLayer(userMarker);
+
+  // Track user's device GPS
+  if(navigator.geolocation){
+    navigator.geolocation.watchPosition(async function(pos){
+      const lat = pos.coords.latitude;
+      const lng = pos.coords.longitude;
+      const userLatLng = [lat,lng];
+
+      // Place user marker
+      if(!userMarker) userMarker = L.marker(userLatLng,{icon:L.icon({iconUrl:'https://cdn-icons-png.flaticon.com/512/684/684908.png',iconSize:[32,32]})}).addTo(map);
+      else userMarker.setLatLng(userLatLng);
+
+      map.setView(userLatLng,15);
+
+      // Draw route using OSRM
+      const res = await fetch(`https://router.project-osrm.org/route/v1/driving/${lng},${lat};${endCoords[1]},${endCoords[0]}?geometries=geojson`);
+      const data = await res.json();
+      if(!data.routes || data.routes.length===0) return;
+
+      const coords = data.routes[0].geometry.coordinates.map(c=>[c[1],c[0]]);
+      if(routeLayer) map.removeLayer(routeLayer);
+      routeLayer = L.polyline(coords,{color:'blue',weight:5,opacity:0.7}).addTo(map);
+
+      // Check hazards along route (20m radius)
+      hazardMarkers.forEach(h=>{
+        const d = map.distance(userLatLng,[h.lat,h.lng]);
+        if(d<20){ h.marker.openPopup(); }
+      });
+
+    }, function(err){ alert("GPS error: "+err.message); }, {enableHighAccuracy:true, maximumAge:1000});
+  } else { alert("Geolocation not supported"); }
+});
+</script>
+
+</body>
+</html>
